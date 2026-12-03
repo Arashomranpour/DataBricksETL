@@ -1,0 +1,65 @@
+# Databricks Asset Bundle: deploys the whole pipeline as one scheduled Job.
+#   databricks bundle validate
+#   databricks bundle deploy -t dev
+#   databricks bundle run ecommerce_medallion_pipeline -t dev
+bundle:
+  name: ecommerce-lakehouse
+
+variables:
+  catalog:
+    description: Unity Catalog catalog that holds the bronze, silver and gold schemas
+    default: ecommerce
+
+resources:
+  jobs:
+    ecommerce_medallion_pipeline:
+      name: ecommerce-medallion-pipeline
+      # Tasks with no cluster settings run on serverless compute
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"   # every day at 06:00
+        timezone_id: Europe/Madrid
+        pause_status: PAUSED
+      email_notifications:
+        on_failure: []
+      tasks:
+        - task_key: bronze_dimensions
+          notebook_task:
+            notebook_path: ./notebooks/dimensions/01_bronze_dimensions.ipynb
+
+        - task_key: silver_dimensions
+          depends_on: [{ task_key: bronze_dimensions }]
+          notebook_task:
+            notebook_path: ./notebooks/dimensions/02_silver_dimensions.ipynb
+
+        - task_key: gold_dimensions
+          depends_on: [{ task_key: silver_dimensions }]
+          notebook_task:
+            notebook_path: ./notebooks/dimensions/03_gold_dimensions.ipynb
+
+        - task_key: incremental_order_items
+          notebook_task:
+            notebook_path: ./notebooks/facts/04_incremental_order_items.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+              full_refresh: "false"
+
+        - task_key: data_quality_checks
+          depends_on:
+            - task_key: gold_dimensions
+            - task_key: incremental_order_items
+          notebook_task:
+            notebook_path: ./notebooks/quality/data_quality_checks.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+
+        - task_key: customer_rfm
+          depends_on: [{ task_key: data_quality_checks }]
+          notebook_task:
+            notebook_path: ./notebooks/analytics/customer_rfm_segmentation.ipynb
+            base_parameters:
+              catalog: ${var.catalog}
+
+targets:
+  dev:
+    mode: development
+    default: true
